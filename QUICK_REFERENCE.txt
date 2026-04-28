@@ -1,0 +1,118 @@
+═══════════════════════════════════════════════════════════════════════════════
+                    QUICK REFERENCE - COMMANDS CHEAT SHEET
+═══════════════════════════════════════════════════════════════════════════════
+
+🎯 STEP 0: INSTALL DEPENDENCIES
+────────────────────────────────────────────────────────────────────────────────
+
+   pip install pandas openpyxl rdkit numpy scikit-learn torch h5py
+
+   cd "c:\Users\ASUS\Downloads\Final"
+
+
+🎯 STAGE 1: LOAD DATA (15-20 actives, 40-50 inactives per kinase)
+────────────────────────────────────────────────────────────────────────────────
+
+   python -m m0_data_loader
+
+   Input:  FINAL DATSET.xlsx
+   Output: outputs_m0/filtered_data.parquet
+
+
+🎯 STAGE 2: FETCH & UNCERTAINTY  
+────────────────────────────────────────────────────────────────────────────────
+
+   python m1_fetch_layer_local.py
+
+   Input:  outputs_m0/filtered_data.parquet
+   Output: outputs_m1/fetched_data.parquet
+
+
+🎯 STAGE 3: NORMALIZE SMILES & DESCRIPTORS
+────────────────────────────────────────────────────────────────────────────────
+
+   python -c "from m2_normalization_layer import *; from pathlib import Path; import pandas as pd; run_normalization_layer(pd.read_parquet('outputs_m1/fetched_data.parquet'), Path('outputs_m2'))"
+
+   Input:  outputs_m1/fetched_data.parquet
+   Output: outputs_m2/normalized_data.parquet
+
+
+🎯 STAGE 4: VALIDATE CHEMISTRY & SCAFFOLDS
+────────────────────────────────────────────────────────────────────────────────
+
+   python -c "from m3_validation_layer import *; from pathlib import Path; import pandas as pd; run_validation_layer(pd.read_parquet('outputs_m2/normalized_data.parquet'), Path('outputs_m3'))"
+
+   Input:  outputs_m2/normalized_data.parquet
+   Output: outputs_m3/validated_data.parquet
+
+
+🎯 STAGE 6: ASSIGN LABELS ★ ENFORCES CONSTRAINTS ★
+────────────────────────────────────────────────────────────────────────────────
+
+   python m6_label_engine_local.py outputs_m3/validated_data.parquet outputs_m6
+
+   Input:  outputs_m3/validated_data.parquet
+   Output: outputs_m6/label_table.parquet
+           outputs_m6/label_compliance_report.csv  ← CHECK THIS!
+
+
+🎯 STAGE 8: FINAL TRAINING TABLE ★ CRITICAL ★
+────────────────────────────────────────────────────────────────────────────────
+
+   python m8_sampling_layer_local.py outputs_m6/label_table.parquet outputs_m8
+
+   Input:  outputs_m6/label_table.parquet  
+   Output: outputs_m8/final_training_table.parquet  ← USE FOR ML MODEL!
+
+
+═══════════════════════════════════════════════════════════════════════════════
+
+🔍 VALIDATE CONSTRAINTS (Run this after each critical stage):
+───────────────────────────────────────────────────────────────
+
+   python << 'EOF'
+   import pandas as pd
+   
+   # After m6:
+   m6 = pd.read_csv("outputs_m6/label_compliance_report.csv")
+   print("M6 Compliance Report:")
+   print(m6[["kinase", "n_actives", "n_inactives", "meets_constraints"]])
+   
+   # After m8:
+   m8 = pd.read_parquet("outputs_m8/final_training_table.parquet")
+   print("\nM8 Training Table Summary:")
+   for uid in m8["uniprot_id"].unique():
+       subset = m8[m8["uniprot_id"] == uid]
+       n_act = (subset["activity_label"] == "active").sum()
+       n_inact = (subset["activity_label"] == "inactive").sum()
+       ratio = n_act / (n_inact + 1e-6)
+       print(f"  {uid}: {n_act} actives, {n_inact} inactives, ratio={ratio:.3f}")
+   EOF
+
+
+═══════════════════════════════════════════════════════════════════════════════
+
+📁 OUTPUT FILE LOCATIONS:
+───────────────────────────────────────────────────────────────────────────────
+
+   ✓ READY FOR ML:         outputs_m8/final_training_table.parquet
+   ✓ Sample weights:       outputs_m8/loss_config.json
+   ✓ Constraints check:    outputs_m6/label_compliance_report.csv
+   ✓ Ratio verification:   outputs_m8/ratio_feasibility_report.csv
+
+
+═══════════════════════════════════════════════════════════════════════════════
+
+⚠️  IMPORTANT REMINDERS:
+───────────────────────────────────────────────────────────────────────────────
+
+1. RUN COMMANDS ONE BY ONE - don't run multiple in parallel
+2. Check outputs at each stage before proceeding
+3. NO SYNTHETIC DATA - only real experimental compounds used
+4. Constraints enforced: 15-20 actives, 40-50 inactives, 1:2 ratio
+5. Kinases not meeting constraints are FILTERED OUT automatically
+6. After m6: Check label_compliance_report.csv for any failures
+7. After m8: Verify ratio_feasibility_report.csv shows correct ratios
+
+
+═══════════════════════════════════════════════════════════════════════════════

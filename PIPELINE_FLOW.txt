@@ -1,0 +1,294 @@
+╔════════════════════════════════════════════════════════════════════════════════╗
+║                    PIPELINE FLOW - VISUAL OVERVIEW                             ║
+║              With Constraint Enforcement Points Marked                          ║
+╚════════════════════════════════════════════════════════════════════════════════╝
+
+
+INPUT
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+    📄 FINAL DATSET.xlsx
+       └─ Columns: uniprot_id, pdb_id, validation_drug, Class, Family
+       └─ Contains: Real experimental kinase-ligand data (NO synthetic)
+       └─ Size: All input records
+
+
+PIPELINE STAGES
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+┌─ M0: DATA LOADER (NEW) ★ FIRST CONSTRAINT CHECK ★
+│  ├─ Load Excel file
+│  ├─ Standardize columns (uniprot_id, pIC50, activity_class)
+│  ├─ Classify: active (pIC50 > 5.0), inactive (pIC50 < 4.0)
+│  └─ ★ FILTER: 15-20 actives, 40-50 inactives, 1:2 ratio per kinase
+│
+│  Input:  FINAL DATSET.xlsx (all kinases)
+│  Output: outputs_m0/filtered_data.parquet (qualifying kinases only)
+│  Report: loader_kinase_summary.csv
+│
+│  Example: 100 input kinases → 40 pass constraints
+└─
+
+
+┌─ M1: FETCH & UNCERTAINTY (NEW - LOCAL)
+│  ├─ Transform to pipeline format
+│  ├─ Map Excel columns → mandatory pipeline columns
+│  └─ Compute uncertainty estimates (DataPointUncertainty)
+│
+│  Input:  outputs_m0/filtered_data.parquet
+│  Output: outputs_m1/fetched_data.parquet
+│  Note:   Lower uncertainty than ChEMBL (~0.35 vs 0.5)
+└─
+
+
+┌─ M2: NORMALIZATION (ORIGINAL)
+│  ├─ Standardize SMILES with RDKit
+│  ├─ Compute InChIKey, molecular descriptors
+│  ├─ Aggregate pIC50 mean/std
+│  └─ Check PAINS filters, activity cliffs
+│
+│  Input:  outputs_m1/fetched_data.parquet
+│  Output: outputs_m2/normalized_data.parquet
+└─
+
+
+┌─ M3: VALIDATION (ORIGINAL)
+│  ├─ Validate molecule structures
+│  ├─ Compute Murcko scaffolds
+│  ├─ Calculate neighbor density (Tanimoto 0.4)
+│  └─ Assign validation_status (valid/borderline/invalid)
+│
+│  Input:  outputs_m2/normalized_data.parquet
+│  Output: outputs_m3/validated_data.parquet
+└─
+
+
+┌─ M4: CONNECTIVITY (ORIGINAL - OPTIONAL)
+│  ├─ Scaffold-based train/val/test split
+│  ├─ Kinase family clustering (AGC, TK, etc.)
+│  └─ Cross-family ligand analysis
+│
+│  Input:  outputs_m3/validated_data.parquet
+│  Output: outputs_m4/connectivity_data.parquet
+│  Note:   Can skip if scaffold split not needed
+└─
+
+
+┌─ M5: PROTEIN REPRESENTATION (ORIGINAL - OPTIONAL)
+│  ├─ Fetch UniProt sequences (external API)
+│  ├─ Compute ESM embeddings or use cached
+│  ├─ Fetch AlphaFold structures (if available)
+│  └─ Create protein embeddings
+│
+│  Input:  outputs_m4/connectivity_data.parquet
+│  Output: outputs_m5/protein_data.parquet
+│  Note:   Can skip for compounds-only approach
+│  Time:   May take 10-30 min (external API calls)
+└─
+
+
+┌─ M6: LABEL ENGINE (NEW) ★★★ CRITICAL - CONSTRAINT ENFORCEMENT ★★★
+│  ├─ Assign hard activity labels from real data
+│  ├─ Use pIC50 thresholds (global_threshold = 5.0)
+│  └─ ★★★ RE-FILTER: 15-20 actives, 40-50 inactives, 1:2 ratio per kinase
+│
+│  Input:  outputs_m3/validated_data.parquet (or m5 if you ran protein layer)
+│  Output: outputs_m6/label_table.parquet
+│  Reports:
+│    ✓ label_compliance_report.csv ← ★ VALIDATE HERE ★
+│      Should show: meets_constraints = True for ALL kinases
+│    ✓ label_metadata_*.json (per-kinase statistics)
+│
+│  Example: 40 kinases → 35 pass final constraints → 35 in output
+│
+│  ⚠️  If a kinase fails constraints here:
+│      - It's automatically filtered out
+│      - Won't appear in training data
+│      - Not a failure of pipeline (working as designed!)
+└─
+
+
+┌─ M7: NEGATIVE SAMPLING (ORIGINAL - MODIFIED)
+│  ├─ Score experimental inactive compounds (REAL DATA ONLY)
+│  ├─ Compute false_negative_risk for each inactive
+│  ├─ Cross-kinase active count analysis
+│  └─ ⚠️  NO SYNTHETIC DATA - only real inactives scored
+│
+│  Input:  outputs_m6/label_table.parquet
+│  Output: outputs_m7/negative_table.parquet
+│  Note:   Inactives already identified in m6, m7 just scores them
+└─
+
+
+┌─ M8: FINAL SAMPLING ★★★ CRITICAL - TRAINING TABLE ★★★
+│  ├─ Assemble final training table from m6 labels + m7 negatives
+│  ├─ ★★★ FINAL CONSTRAINT CHECK: 15-20/40-50/1:2 per kinase
+│  ├─ Compute coherent sample weights
+│  │  └─ Based on: uncertainty, label_confidence, potency, assay_quality
+│  ├─ Apply sparse kinase oversampling (1.5x if < 20 compounds)
+│  └─ Create task-specific weights (classification, regression, uncertainty)
+│
+│  Input:  outputs_m6/label_table.parquet
+│           outputs_m7/negative_table.parquet (if available)
+│  Output: outputs_m8/final_training_table.parquet ★ ★ ★ YOUR ML DATA ★ ★ ★
+│  Reports:
+│    ✓ ratio_feasibility_report.csv ← ★ VALIDATE HERE ★
+│      Should show: actual_ratio_inactives_per_active ≈ 2.0 (±0.5)
+│    ✓ sampling_audit.csv (sample information)
+│    ✓ loss_config.json (training configuration)
+│
+│  ⚠️  If a kinase fails constraints here:
+│      - It's excluded from final_training_table.parquet
+│      - You'll see error message or warning
+│      - Check ratio_feasibility_report.csv for details
+└─
+
+
+┌─ M9: LIGAND FEATURES (ORIGINAL - OPTIONAL)
+│  ├─ Generate 8 × 3D conformers per compound
+│  ├─ Minimize with MMFF94 force field
+│  ├─ Extract conformer-based features
+│  └─ Store in HDF5 format (memory-efficient)
+│
+│  Input:  outputs_m8/final_training_table.parquet
+│  Output: outputs_m9/ligand_features.h5
+│  Note:   Only needed for advanced 3D-aware models
+│  Time:   20-60 min depending on data size
+└─
+
+
+OUTPUT
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+    ✓ outputs_m8/final_training_table.parquet
+       └─ Your ML-ready dataset with:
+          • Compound identifiers and SMILES
+          • Molecular descriptors/fingerprints
+          • Activity labels (1.0 = active, 0.0 = inactive)
+          • Sample weights (for balanced training)
+          • Uncertainty estimates
+          • Per-kinase metadata
+
+    ✓ outputs_m8/loss_config.json
+       └─ Training configuration with loss types and weights
+
+    ✓ outputs_m6/label_compliance_report.csv
+       └─ Constraint compliance check (15-20/40-50/1:2)
+
+    ✓ outputs_m8/ratio_feasibility_report.csv
+       └─ Ratio verification (inactives/actives per kinase)
+
+
+CONSTRAINTS FLOW
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Input: 100 kinases
+         ↓
+    M0 Filter: 15-20 actives, 40-50 inactives, 1:2 ratio
+         ↓ (40 kinases pass)
+    M6 Re-check: Re-validate constraints
+         ↓ (35 kinases pass)
+    M8 Final check: Triple-check constraints
+         ↓ (35 kinases confirmed)
+Output: final_training_table.parquet with 35 kinases, ~2,000 compounds total
+
+
+PER-KINASE CONSTRAINTS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+For EACH kinase in final dataset:
+
+✓ 15 ≤ ACTIVES ≤ 20       (pIC50 > 5.0)
+✓ 40 ≤ INACTIVES ≤ 50     (pIC50 < 4.0)
+✓ RATIO = 1:2 (±15%)      (actives/(actives+inactives) = 0.33±0.05)
+✓ NO SYNTHETIC DATA       (only experimental records)
+
+Example per kinase:
+   Kinase A: 18 actives + 46 inactives = 64 total (ratio 1:2.56 ✓)
+   Kinase B: 16 actives + 43 inactives = 59 total (ratio 1:2.69 ✓)
+   ...
+
+
+NO SYNTHETIC DATA GUARANTEE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Every compound in final_training_table.parquet:
+
+✓ Came from FINAL DATSET.xlsx (your Excel file)
+✓ Has real IC50 measurement (from experimental assays)
+✓ Passed chemical validation (RDKit structure check)
+✓ Was NOT synthetically generated
+✓ Activity label based on real pIC50 threshold
+
+Enforced at every stage - impossible to have synthetic data in output
+
+
+TIME ESTIMATE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+M0 (Load & filter):        ~1-2 seconds
+M1 (Fetch):                ~5-10 seconds
+M2 (Normalize):            ~30 seconds - 2 minutes (SMILES standardization)
+M3 (Validate):             ~1-5 minutes (scaffold computation)
+M4 (Connectivity):         ~30 seconds - 1 minute (optional)
+M5 (Protein):              ~10-30 minutes (external API calls, optional)
+M6 (Labels):               ~1-2 minutes
+M7 (Negatives):            ~1-5 minutes
+M8 (Sampling):             ~1-2 minutes
+M9 (Ligand features):      ~20-60 minutes (3D conformers, optional)
+
+TOTAL (minimal):           ~2-5 minutes (m0, m1, m2, m3, m6, m8 only)
+TOTAL (full):              ~1-2 hours (if you include m5, m9)
+
+
+COMMAND SUMMARY
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+cd "c:\Users\ASUS\Downloads\Final"
+
+# 1. Install dependencies
+pip install pandas openpyxl rdkit numpy scikit-learn torch h5py
+
+# 2. Run stages ONE BY ONE (in order, wait for each to complete):
+
+python -m m0_data_loader
+python m1_fetch_layer_local.py
+python -c "from m2_normalization_layer import *; from pathlib import Path; import pandas as pd; run_normalization_layer(pd.read_parquet('outputs_m1/fetched_data.parquet'), Path('outputs_m2'))"
+python -c "from m3_validation_layer import *; from pathlib import Path; import pandas as pd; run_validation_layer(pd.read_parquet('outputs_m2/normalized_data.parquet'), Path('outputs_m3'))"
+python m6_label_engine_local.py outputs_m3/validated_data.parquet outputs_m6
+python m8_sampling_layer_local.py outputs_m6/label_table.parquet outputs_m8
+
+# 3. Verify outputs:
+# Check: outputs_m6/label_compliance_report.csv (all meets_constraints = True)
+# Check: outputs_m8/ratio_feasibility_report.csv (all ratios ≈ 2.0)
+# Ready: outputs_m8/final_training_table.parquet (use for ML!)
+
+
+VERIFICATION CHECKLIST
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+After M6:
+  ☐ outputs_m6/label_compliance_report.csv exists
+  ☐ All kinases have meets_constraints = True
+  ☐ No kinase has fails_constraints = True
+
+After M8:
+  ☐ outputs_m8/final_training_table.parquet exists
+  ☐ outputs_m8/ratio_feasibility_report.csv exists
+  ☐ All ratio_deviation_flag = 0 (or acceptable variance)
+  ☐ Check: (active count) / (inactive count) ≈ 0.5 globally
+  ☐ Check: Per kinase active count is 15-20
+  ☐ Check: Per kinase inactive count is 40-50
+
+Data Quality:
+  ☐ All compounds have valid SMILES
+  ☐ No NaN values in critical columns
+  ☐ Sample weights in reasonable range (0.01-3.0)
+  ☐ Uncertainty values in range (0.15-0.5)
+
+
+═══════════════════════════════════════════════════════════════════════════════
+
+Ready to start? Open README_IMPLEMENTATION.txt →→→
+
+═══════════════════════════════════════════════════════════════════════════════

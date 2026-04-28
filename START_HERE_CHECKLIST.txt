@@ -1,0 +1,298 @@
+═══════════════════════════════════════════════════════════════════════════════
+                         EXECUTION CHECKLIST - READY TO GO
+═══════════════════════════════════════════════════════════════════════════════
+
+Before you start, ensure you have:
+
+SYSTEM REQUIREMENTS:
+☐ Windows PowerShell or Command Prompt
+☐ Python 3.8+ installed
+☐ 4GB+ RAM available
+☐ 2GB+ free disk space
+☐ Internet connection (for external APIs in optional stages)
+
+FILES IN YOUR DIRECTORY (c:\Users\ASUS\Downloads\Final\):
+☐ FINAL DATSET.xlsx (your data)
+☐ m0_data_loader.py (NEW)
+☐ m1_fetch_layer_local.py (NEW)
+☐ m2_normalization_layer.py (existing)
+☐ m3_validation_layer.py (existing)
+☐ m6_label_engine_local.py (NEW)
+☐ m8_sampling_layer_local.py (NEW)
+☐ uncertainty_schema.py (dependency - should exist or be available)
+
+
+═══════════════════════════════════════════════════════════════════════════════
+                            STEP-BY-STEP EXECUTION GUIDE
+═══════════════════════════════════════════════════════════════════════════════
+
+STEP 1: Open PowerShell
+═════════════════════
+
+Windows:
+  1. Press: Ctrl + Alt + T  (or click Start → Search → PowerShell)
+  2. Or find: PowerShell in Windows menu
+  3. Paste this command to navigate:
+     cd "c:\Users\ASUS\Downloads\Final"
+     pwd    # Should show your directory
+
+
+STEP 2: Install Dependencies (ONE TIME ONLY)
+═════════════════════════════════════════════
+
+In PowerShell, paste:
+
+   pip install pandas openpyxl rdkit numpy scikit-learn torch h5py
+
+Wait for installation to complete (~2-5 minutes)
+
+
+STEP 3: Run Pipeline Stages
+═══════════════════════════
+
+STAGE 1 - Load data (constraint filtering):
+────────────────────────────────────────────
+✓ Copy-paste this command:
+
+   python -m m0_data_loader
+
+✓ Wait for: "Wrote outputs to c:\Users\ASUS\Downloads\Final\outputs_m0"
+
+✓ Verify: outputs_m0/loader_kinase_summary.csv exists and shows kinases
+
+
+STAGE 2 - Fetch & uncertainty:
+──────────────────────────────
+✓ Copy-paste this command:
+
+   python m1_fetch_layer_local.py
+
+✓ Wait for: "Wrote m1 outputs to..."
+
+
+STAGE 3 - Normalize SMILES:
+──────────────────────────
+✓ Copy-paste this command (all on one line):
+
+   python -c "from m2_normalization_layer import *; from pathlib import Path; import pandas as pd; run_normalization_layer(pd.read_parquet('outputs_m1/fetched_data.parquet'), Path('outputs_m2'))"
+
+✓ Wait for: "Wrote outputs to..."
+
+
+STAGE 4 - Validate chemistry:
+────────────────────────────
+✓ Copy-paste this command (all on one line):
+
+   python -c "from m3_validation_layer import *; from pathlib import Path; import pandas as pd; run_validation_layer(pd.read_parquet('outputs_m2/normalized_data.parquet'), Path('outputs_m3'))"
+
+✓ Wait for: "Wrote outputs to..."
+
+
+STAGE 6 - ASSIGN LABELS ★ CRITICAL ★
+─────────────────────────────────────
+✓ This enforces constraints (15-20/40-50/1:2)
+
+✓ Copy-paste this command:
+
+   python m6_label_engine_local.py outputs_m3/validated_data.parquet outputs_m6
+
+✓ Wait for: "Wrote label outputs to..."
+
+✓ VALIDATION STEP - Check constraints:
+   • Open file: outputs_m6/label_compliance_report.csv
+   • Look for column: meets_constraints
+   • Should be: True for all kinases
+   • If False for any: Those kinases are filtered out (normal!)
+
+
+STAGE 8 - FINAL TRAINING TABLE ★ CRITICAL ★
+─────────────────────────────────────────────
+✓ This creates your ML-ready dataset
+
+✓ Copy-paste this command:
+
+   python m8_sampling_layer_local.py outputs_m6/label_table.parquet outputs_m8
+
+✓ Wait for: "Wrote m8 outputs to..."
+
+✓ VALIDATION STEP - Check ratios:
+   • Open file: outputs_m8/ratio_feasibility_report.csv
+   • Look for column: actual_ratio_inactives_per_active
+   • Should be: ~2.0 (inactives per 1 active)
+   • Range acceptable: 1.5 to 2.5
+
+
+═══════════════════════════════════════════════════════════════════════════════
+                            IF YOU SEE ERRORS
+═══════════════════════════════════════════════════════════════════════════════
+
+Error: "ModuleNotFoundError: No module named 'uncertainty_schema'"
+─────────────────────────────────────────────────────────────────
+✓ Solution: This module should be in your Python path
+✓ Try: Ensure it's in the same directory or in your PYTHONPATH
+✓ If not available: Let me know and I'll create a stub version
+
+
+Error: "FileNotFoundError: [Errno 2] No such file or directory: 'outputs_m1/fetched_data.parquet'"
+────────────────────────────────────────────────────────────────────────────────────────────────────
+✓ Solution: You skipped stage M1
+✓ Fix: Run stage M1 first before running M2 or later stages
+
+
+Error: "No kinases met constraints"
+─────────────────────────────────────
+✓ Meaning: Your Excel data doesn't have kinases with 15-20/40-50/1:2
+✓ Solution 1: Check your Excel file - does it have enough data?
+✓ Solution 2: Relax constraints in m0_data_loader.py (reduce MIN_ACTIVES, etc.)
+
+
+Error: "RuntimeError: No rows available for training assembly"
+──────────────────────────────────────────────────────────────
+✓ Meaning: M8 couldn't create final table
+✓ Solution: Check outputs_m6/label_compliance_report.csv
+✓ All kinases should have meets_constraints=True
+
+
+Any other error:
+────────────────
+✓ Read the error message carefully - it usually tells you what's wrong!
+✓ Check which stage failed
+✓ Re-run that stage
+✓ Check the outputs folder for _audit.json or _report.csv files
+
+
+═══════════════════════════════════════════════════════════════════════════════
+                         AFTER SUCCESSFUL COMPLETION
+═══════════════════════════════════════════════════════════════════════════════
+
+Your final ML-ready dataset is in:
+
+   outputs_m8/final_training_table.parquet
+
+This file contains:
+
+✓ Columns:
+  - compound identifiers (smiles, inchikey)
+  - molecular features (fingerprints, descriptors)
+  - activity_label (1.0=active, 0.0=inactive)
+  - sample_weight (for balanced training)
+  - classification_train_weight, regression_train_weight
+  - uncertainty_overall (confidence score)
+  - pIC50 (potency value)
+  - uniprot_id (kinase identifier)
+  - triage_tier (data quality tier)
+
+✓ Properties:
+  - 1 row per compound-kinase combination
+  - Rows: Sum of (actives + inactives) across all kinases
+  - Each kinase has 15-20 actives and 40-50 inactives
+  - Global ratio: ~1:2 (active:inactive)
+  - NO SYNTHETIC DATA - all real experimental
+
+✓ How to use:
+  import pandas as pd
+  df = pd.read_parquet("outputs_m8/final_training_table.parquet")
+  
+  # For ML model:
+  X = df[['canonical_smiles', ...features...]]  # Features
+  y = df['activity_label']  # Target (0 or 1)
+  weights = df['classification_train_weight']  # Sample weights
+  
+  # Train with weights for class balance
+  model.fit(X, y, sample_weight=weights)
+
+
+═══════════════════════════════════════════════════════════════════════════════
+                          OPTIONAL ADVANCED STAGES
+═══════════════════════════════════════════════════════════════════════════════
+
+You can optionally run these after the core pipeline:
+
+STAGE 7 - Negative sampling (scores inactives):
+────────────────────────────────────────────────
+Command:
+   python -c "from m7_negative_sampling import *; from pathlib import Path; import pandas as pd; run_negative_sampling(pd.read_parquet('outputs_m6/label_table.parquet'), Path('outputs_m7'))"
+
+Time: ~1-5 minutes
+Purpose: Scores reliability of inactive compounds (already identified in M6)
+
+
+STAGE 9 - Ligand 3D features (conformer generation):
+─────────────────────────────────────────────────────
+Command:
+   python -c "from m9_ligand_features import *; from pathlib import Path; import pandas as pd; run_ligand_features(pd.read_parquet('outputs_m8/final_training_table.parquet'), Path('outputs_m9'))"
+
+Time: 20-60 minutes (generates 8 conformers per compound)
+Purpose: Extracts 3D molecular features (for advanced models only)
+
+
+═══════════════════════════════════════════════════════════════════════════════
+                          COMMAND QUICK REFERENCE
+═══════════════════════════════════════════════════════════════════════════════
+
+All commands to copy-paste (run ONE BY ONE, wait for each to complete):
+
+# Navigate to directory
+cd "c:\Users\ASUS\Downloads\Final"
+
+# Install dependencies (first time only)
+pip install pandas openpyxl rdkit numpy scikit-learn torch h5py
+
+# Stage 1: Load & filter data
+python -m m0_data_loader
+
+# Stage 2: Fetch & uncertainty
+python m1_fetch_layer_local.py
+
+# Stage 3: Normalize
+python -c "from m2_normalization_layer import *; from pathlib import Path; import pandas as pd; run_normalization_layer(pd.read_parquet('outputs_m1/fetched_data.parquet'), Path('outputs_m2'))"
+
+# Stage 4: Validate
+python -c "from m3_validation_layer import *; from pathlib import Path; import pandas as pd; run_validation_layer(pd.read_parquet('outputs_m2/normalized_data.parquet'), Path('outputs_m3'))"
+
+# Stage 6: Labels (CRITICAL - enforces constraints)
+python m6_label_engine_local.py outputs_m3/validated_data.parquet outputs_m6
+
+# Stage 8: Final training table (CRITICAL - creates ML data)
+python m8_sampling_layer_local.py outputs_m6/label_table.parquet outputs_m8
+
+
+═══════════════════════════════════════════════════════════════════════════════
+                          DOCUMENTATION FILES
+═══════════════════════════════════════════════════════════════════════════════
+
+Open these for reference:
+
+1. README_IMPLEMENTATION.txt (★ START HERE ★)
+   └─ Main implementation guide
+   └─ 3-step quick start
+   └─ Verification procedures
+
+2. QUICK_REFERENCE.txt
+   └─ Copy-paste ready commands
+   └─ Quick access while running
+
+3. TERMINAL_COMMANDS.txt
+   └─ Detailed explanation of each stage
+   └─ What each stage does
+
+4. PIPELINE_FLOW.txt
+   └─ Visual flowchart
+   └─ Constraint enforcement points
+
+5. FILES_INVENTORY.txt
+   └─ Complete file listing and purposes
+
+
+═══════════════════════════════════════════════════════════════════════════════
+
+ARE YOU READY? Let's go! ✓
+
+1. Open PowerShell
+2. Navigate to: cd "c:\Users\ASUS\Downloads\Final"
+3. Install: pip install pandas openpyxl rdkit numpy scikit-learn torch h5py
+4. Run first command: python -m m0_data_loader
+
+Then follow the rest of the commands above, one by one.
+
+═══════════════════════════════════════════════════════════════════════════════

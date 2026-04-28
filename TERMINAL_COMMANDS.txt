@@ -1,0 +1,411 @@
+╔════════════════════════════════════════════════════════════════════════════════╗
+║                    TERMINAL COMMANDS - KINASE PIPELINE                          ║
+║                     Run these commands ONE BY ONE in order                       ║
+║              NO SYNTHETIC DATA | 15-20 actives, 40-50 inactives                 ║
+╚════════════════════════════════════════════════════════════════════════════════╝
+
+PREREQUISITES - RUN FIRST:
+═════════════════════════
+
+Open PowerShell in: c:\Users\ASUS\Downloads\Final
+
+1. Install required dependencies:
+───────────────────────────────────
+
+   pip install pandas openpyxl rdkit numpy scikit-learn torch h5py
+
+   (If you have poetry/conda, use your environment manager instead)
+
+
+2. Navigate to working directory:
+──────────────────────────────────
+
+   cd "c:\Users\ASUS\Downloads\Final"
+   pwd    # Verify you're in the right location
+
+
+STAGE 1: LOAD & FILTER DATA (m0_data_loader)
+═════════════════════════════════════════════
+
+Purpose: Load Excel file → standardize columns → filter to kinases meeting constraints
+         (15-20 actives, 40-50 inactives, 1:2 ratio per kinase)
+
+COMMAND:
+───────
+
+   python -m m0_data_loader
+
+
+This will:
+  ✓ Load FINAL DATSET.xlsx
+  ✓ Standardize columns (uniprot_id, pIC50, activity_class, etc.)
+  ✓ Filter to kinases meeting constraints
+  ✓ Create outputs in: outputs_m0/
+    - raw_data.parquet (standardized, unfiltered)
+    - filtered_data.parquet (constraint-filtered) ← used by next stage
+    - loader_audit.json (statistics)
+    - loader_kinase_summary.csv (per-kinase counts)
+
+
+STAGE 2: FETCH & UNCERTAINTY (m1_fetch_layer_local)
+════════════════════════════════════════════════════
+
+Purpose: Transform filtered data to pipeline format, add uncertainty estimates
+
+COMMAND:
+───────
+
+   python -m m1_fetch_layer_local
+
+
+This will:
+  ✓ Read: outputs_m0/filtered_data.parquet
+  ✓ Transform to pipeline mandatory columns
+  ✓ Compute data point uncertainty (lower than ChEMBL: ~0.35)
+  ✓ Create outputs in: outputs_m1/
+    - fetched_data.parquet ← used by m2
+    - fetch_audit.json
+    - fetch_kinase_summary.csv
+
+
+STAGE 3: NORMALIZATION (m2_normalization_layer)
+════════════════════════════════════════════════
+
+Purpose: Standardize SMILES, compute InChIKey, descriptors, pIC50 aggregation
+
+COMMAND:
+───────
+
+   python << 'EOF'
+   import pandas as pd
+   from pathlib import Path
+   from m2_normalization_layer import run_normalization_layer
+   
+   input_file = Path("outputs_m1/fetched_data.parquet")
+   output_dir = Path("outputs_m2")
+   
+   data = pd.read_parquet(input_file)
+   result = run_normalization_layer(data, output_dir)
+   print(f"✓ Normalized {len(result)} records")
+   EOF
+
+
+This will:
+  ✓ Read: outputs_m1/fetched_data.parquet
+  ✓ Standardize SMILES with RDKit
+  ✓ Compute InChIKey, pIC50 mean/std
+  ✓ Check for PAINS filters, activity cliffs
+  ✓ Create outputs in: outputs_m2/
+    - normalized_data.parquet ← used by m3
+    - normalization_audit.csv
+
+
+STAGE 4: VALIDATION (m3_validation_layer)
+══════════════════════════════════════════
+
+Purpose: Validate chemistry, scaffold analysis, neighbor density
+
+COMMAND:
+───────
+
+   python << 'EOF'
+   import pandas as pd
+   from pathlib import Path
+   from m3_validation_layer import run_validation_layer
+   
+   input_file = Path("outputs_m2/normalized_data.parquet")
+   output_dir = Path("outputs_m3")
+   
+   data = pd.read_parquet(input_file)
+   result = run_validation_layer(data, output_dir)
+   print(f"✓ Validated {len(result)} records")
+   EOF
+
+
+This will:
+  ✓ Read: outputs_m2/normalized_data.parquet
+  ✓ Validate molecule structures
+  ✓ Compute Murcko scaffolds, scaffold family IDs
+  ✓ Calculate neighbor density (compounds within Tanimoto 0.4)
+  ✓ Create outputs in: outputs_m3/
+    - validated_data.parquet ← used by m4, m6
+    - validation_report.csv
+
+
+STAGE 5: CONNECTIVITY (m4_connectivity_layer)
+══════════════════════════════════════════════
+
+Purpose: Scaffold split (train/val/test), kinase family clustering
+
+COMMAND:
+───────
+
+   python << 'EOF'
+   import pandas as pd
+   from pathlib import Path
+   from m4_connectivity_layer import run_connectivity_layer
+   
+   input_file = Path("outputs_m3/validated_data.parquet")
+   output_dir = Path("outputs_m4")
+   
+   data = pd.read_parquet(input_file)
+   result = run_connectivity_layer(data, output_dir)
+   print(f"✓ Processed {len(result)} records with scaffolds")
+   EOF
+
+
+This will:
+  ✓ Read: outputs_m3/validated_data.parquet
+  ✓ Assign scaffold-based train/val/test splits
+  ✓ Identify kinase families (AGC, TK, CMGC, etc.)
+  ✓ Create outputs in: outputs_m4/
+    - connectivity_data.parquet ← used by m6
+    - scaffold_summary.csv
+
+
+STAGE 6: PROTEIN REPRESENTATION (m5_protein_representation)
+═════════════════════════════════════════════════════════════
+
+Purpose: Fetch kinase sequences/structures, compute embeddings
+
+COMMAND:
+───────
+
+   python << 'EOF'
+   import pandas as pd
+   from pathlib import Path
+   from m5_protein_representation import run_protein_layer
+   
+   input_file = Path("outputs_m4/connectivity_data.parquet")
+   output_dir = Path("outputs_m5")
+   
+   data = pd.read_parquet(input_file)
+   result = run_protein_layer(data, output_dir)
+   print(f"✓ Processed {len(result)} protein records")
+   EOF
+
+
+This will:
+  ✓ Read: outputs_m4/connectivity_data.parquet
+  ✓ Fetch UniProt sequences (external API - may take time)
+  ✓ Cache ESM embeddings or use mock embeddings
+  ✓ Create outputs in: outputs_m5/
+    - protein_data.parquet ← used by m6
+
+
+STAGE 7: LABELS & CONSTRAINTS (m6_label_engine_local) ★ CRITICAL ★
+═══════════════════════════════════════════════════════════════════
+
+Purpose: Assign activity labels, enforce 15-20 actives, 40-50 inactives, 1:2 ratio
+
+COMMAND:
+───────
+
+   python << 'EOF'
+   import pandas as pd
+   from pathlib import Path
+   from m6_label_engine_local import run_label_engine_local
+   
+   input_file = Path("outputs_m3/validated_data.parquet")  # or outputs_m5 if you completed m5
+   output_dir = Path("outputs_m6")
+   
+   data = pd.read_parquet(input_file)
+   result = run_label_engine_local(data, output_dir)
+   print(f"✓ Labeled {len(result)} records across {data['uniprot_id'].nunique()} kinases")
+   EOF
+
+
+This will:
+  ✓ Read validated data
+  ✓ Apply activity threshold (pIC50 > 5.0 = active, < 4.0 = inactive)
+  ✓ Filter to kinases meeting CONSTRAINTS:
+    - 15-20 actives per kinase
+    - 40-50 inactives per kinase
+    - 1:2 ratio (±15% tolerance)
+  ✓ Create outputs in: outputs_m6/
+    - label_table.parquet ← used by m7, m8
+    - label_compliance_report.csv (detailed constraints check)
+    - assumption_audit.csv
+
+
+STAGE 7.5: NEGATIVE SAMPLING (m7_negative_sampling) - REAL DATA ONLY
+═════════════════════════════════════════════════════════════════════
+
+Purpose: Score experimental inactive compounds, NO synthetic negatives
+
+COMMAND:
+───────
+
+   python << 'EOF'
+   import pandas as pd
+   from pathlib import Path
+   from m7_negative_sampling import run_negative_sampling
+   
+   label_file = Path("outputs_m6/label_table.parquet")
+   output_dir = Path("outputs_m7")
+   
+   label_data = pd.read_parquet(label_file)
+   # For local data: inactives are already identified
+   # m7 just scores them for reliability
+   result = run_negative_sampling(label_data, output_dir)
+   print(f"✓ Processed {len(result)} negatives (real data only)")
+   EOF
+
+
+This will:
+  ✓ Read: outputs_m6/label_table.parquet
+  ✓ Score inactive compounds by similarity to actives
+  ✓ Compute false_negative_risk for each inactive
+  ✓ NO SYNTHETIC DATA - only experimental inactives used
+  ✓ Create outputs in: outputs_m7/
+    - negative_table.parquet
+    - negative_audit.csv
+
+
+STAGE 8: FINAL SAMPLING & WEIGHTS (m8_sampling_layer_local) ★ CRITICAL ★
+══════════════════════════════════════════════════════════════════════════
+
+Purpose: Assemble final training table, compute sample weights
+
+COMMAND:
+───────
+
+   python << 'EOF'
+   import pandas as pd
+   from pathlib import Path
+   from m8_sampling_layer_local import run_sampling_stage_local
+   
+   label_file = Path("outputs_m6/label_table.parquet")
+   output_dir = Path("outputs_m8")
+   
+   labels = pd.read_parquet(label_file)
+   result = run_sampling_stage_local(labels, output_dir, include_ambiguous=False)
+   print(f"✓ Created training table: {len(result)} rows")
+   print(f"  Kinases: {result['uniprot_id'].nunique()}")
+   print(f"  Actives: {(result['activity_label']=='active').sum()}")
+   print(f"  Inactives: {(result['activity_label']=='inactive').sum()}")
+   EOF
+
+
+This will:
+  ✓ Read: outputs_m6/label_table.parquet
+  ✓ Re-validate constraints (15-20 actives, 40-50 inactives per kinase)
+  ✓ Compute coherent sample weights:
+    - Based on uncertainty, label confidence, potency
+    - Sparse kinases (< 20 compounds) get 1.5x oversampling
+  ✓ Create outputs in: outputs_m8/
+    - final_training_table.parquet ← READY FOR ML MODEL
+    - sampling_audit.csv
+    - ratio_feasibility_report.csv
+    - loss_config.json
+
+
+STAGE 9: LIGAND FEATURES (m9_ligand_features)
+══════════════════════════════════════════════
+
+Purpose: Generate 3D conformers, compute conformer-based features
+
+COMMAND (OPTIONAL - for advanced models):
+──────────────────────────────────────────
+
+   python << 'EOF'
+   import pandas as pd
+   from pathlib import Path
+   from m9_ligand_features import run_ligand_features
+   
+   training_file = Path("outputs_m8/final_training_table.parquet")
+   output_dir = Path("outputs_m9")
+   
+   training_table = pd.read_parquet(training_file)
+   result = run_ligand_features(training_table, output_dir)
+   print(f"✓ Generated features for {len(result)} compounds")
+   EOF
+
+
+This will:
+  ✓ Read: outputs_m8/final_training_table.parquet
+  ✓ Generate 8 3D conformers per compound
+  ✓ Minimize with MMFF94 force field
+  ✓ Extract conformer-based features
+  ✓ Create outputs in: outputs_m9/
+    - ligand_features.h5 (HDF5 format, memory-efficient)
+
+
+╔════════════════════════════════════════════════════════════════════════════════╗
+║                           QUICK START - COPY & PASTE                           ║
+║                      (Run all at once - each line sequentially)                ║
+╚════════════════════════════════════════════════════════════════════════════════╝
+
+cd "c:\Users\ASUS\Downloads\Final"
+
+# 1. Install dependencies
+pip install pandas openpyxl rdkit numpy scikit-learn torch h5py
+
+# 2. Stage 1: Load data
+python -m m0_data_loader
+
+# 3. Stage 2: Fetch
+python m1_fetch_layer_local.py
+
+# 4. Stage 3: Normalization
+python -c "import pandas as pd; from pathlib import Path; from m2_normalization_layer import run_normalization_layer; run_normalization_layer(pd.read_parquet(Path('outputs_m1/fetched_data.parquet')), Path('outputs_m2'))"
+
+# 5. Stage 4: Validation
+python -c "import pandas as pd; from pathlib import Path; from m3_validation_layer import run_validation_layer; run_validation_layer(pd.read_parquet(Path('outputs_m2/normalized_data.parquet')), Path('outputs_m3'))"
+
+# 6. Stage 6: Labels (CRITICAL - enforces constraints)
+python m6_label_engine_local.py outputs_m3/validated_data.parquet outputs_m6
+
+# 7. Stage 8: Final sampling (CRITICAL - creates training table)
+python m8_sampling_layer_local.py outputs_m6/label_table.parquet outputs_m8
+
+
+═══════════════════════════════════════════════════════════════════════════════
+
+OUTPUT LOCATIONS:
+═════════════════
+
+✓ FINAL TRAINING DATA:  outputs_m8/final_training_table.parquet
+✓ WEIGHT CONFIG:        outputs_m8/loss_config.json
+✓ CONSTRAINTS REPORT:   outputs_m6/label_compliance_report.csv
+✓ RATIO REPORT:         outputs_m8/ratio_feasibility_report.csv
+
+
+VALIDATION CHECKLIST:
+═════════════════════
+
+After completing all stages, verify:
+
+1. Open outputs_m6/label_compliance_report.csv
+   ✓ All kinases should have meets_constraints=True
+
+2. Open outputs_m8/ratio_feasibility_report.csv
+   ✓ actual_ratio_inactives_per_active ≈ 2.0 (±0.5)
+   ✓ All ratio_deviation_flag = 0
+
+3. Check final_training_table.parquet stats:
+   python << 'EOF'
+   import pandas as pd
+   df = pd.read_parquet("outputs_m8/final_training_table.parquet")
+   print(f"Total rows: {len(df)}")
+   print(f"Actives: {(df['activity_label']=='active').sum()}")
+   print(f"Inactives: {(df['activity_label']=='inactive').sum()}")
+   print(f"Ratio: {(df['activity_label']=='active').sum() / (df['activity_label']=='inactive').sum():.3f}")
+   print("\nPer kinase:")
+   print(df.groupby('uniprot_id').agg({
+       'activity_label': lambda x: f"{(x=='active').sum()} actives, {(x=='inactive').sum()} inactives"
+   }))
+   EOF
+
+═══════════════════════════════════════════════════════════════════════════════
+
+KEY CONSTRAINT REMINDERS:
+═════════════════════════
+
+• 15-20 ACTIVES PER KINASE (enforced in m6 & m8)
+• 40-50 INACTIVES PER KINASE (enforced in m6 & m8)
+• 1:2 RATIO (active:inactive = 0.33 ± 0.15) (enforced in m0, m6, m8)
+• NO SYNTHETIC DATA (only real experimental records at every stage)
+• Kinases not meeting constraints are automatically filtered
+
+═══════════════════════════════════════════════════════════════════════════════
